@@ -1,3 +1,4 @@
+import colorsys
 import os
 import sys
 import json
@@ -187,6 +188,10 @@ class CoulrWindow(Adw.ApplicationWindow):
         self.combo_output = Gtk.ComboBoxText()
         self.combo_output.append("hex", _("Hexadecimal"))
         self.combo_output.append("rgb", _("RGB"))
+        self.combo_output.append("float", _("RGB (0–1)"))
+        self.combo_output.append("hsl", _("HSL"))
+        self.combo_output.append("hsv", _("HSV"))
+        self.combo_output.append("cmyk", _("CMYK"))
         self.combo_output.set_active(0)
         self.combo_output.connect("changed", self.change_output)
 
@@ -246,21 +251,20 @@ class CoulrWindow(Adw.ApplicationWindow):
 
         self.rgb_color = rgb
         if update_output:
-            GObject.signal_handler_block(self.output, self.output_id)
             self.change_output()
-            GObject.signal_handler_unblock(self.output, self.output_id)
 
     def change_output(self, event=None):
         """Set output field"""
         combo_id = self.combo_output.get_active_id()
 
-        if combo_id == "hex":
-            output = rgb_to_hex(self.rgb_color)
-        elif combo_id == "rgb":
-            output = "rgb({},{},{})".format(*self.rgb_color)
-
+        # Only Hex and RGB have input parsers. Never parse rounded display values.
+        self.output.set_editable(combo_id in ("hex", "rgb"))
         self.output.get_style_context().remove_class("warning")
-        self.output.set_text(output)
+        GObject.signal_handler_block(self.output, self.output_id)
+        try:
+            self.output.set_text(format_color(self.rgb_color, combo_id))
+        finally:
+            GObject.signal_handler_unblock(self.output, self.output_id)
 
     def rgb_spin_changed(self, event):
         """RGB spinners values changed"""
@@ -323,12 +327,7 @@ class CoulrWindow(Adw.ApplicationWindow):
 
     def copy_output(self, event):
         """Copy output to clipboard"""
-        color_text=""
-        combo_id = self.combo_output.get_active_id()
-        if combo_id == "hex":
-            color_text = rgb_to_hex(self.rgb_color)
-        elif combo_id == "rgb":
-            color_text = "rgb({},{},{})".format(*self.rgb_color)
+        color_text = format_color(self.rgb_color, self.combo_output.get_active_id())
 
         content_provider = Gdk.ContentProvider.new_for_bytes("text/plain", GLib.Bytes.new(bytes(color_text, "utf-8")))
         self.clipboard.set_content(content_provider)
@@ -359,6 +358,33 @@ class CoulrWindow(Adw.ApplicationWindow):
         """Quit app and save current color"""
         self._settings.set_string("last-color", rgb_to_hex(self.rgb_color))
         self.app.quit()
+
+
+def format_color(rgb, output):
+    """Format a color for both the entry and the clipboard."""
+    if output == "hex":
+        return rgb_to_hex(rgb)
+    if output == "rgb":
+        return "rgb({},{},{})".format(*rgb)
+
+    r, g, b = (channel / 255 for channel in rgb)
+    if output == "float":
+        return f"rgb({r:.2f}, {g:.2f}, {b:.2f})"
+    if output == "hsl":
+        hue, lightness, saturation = colorsys.rgb_to_hls(r, g, b)
+        return f"hsl({round(hue * 360) % 360}, {saturation:.0%}, {lightness:.0%})"
+    if output == "hsv":
+        hue, saturation, value = colorsys.rgb_to_hsv(r, g, b)
+        return f"hsv({round(hue * 360) % 360}, {saturation:.0%}, {value:.0%})"
+    if output == "cmyk":
+        # Simple RGB conversion, without an ICC profile.
+        peak = max(r, g, b)
+        if peak == 0:
+            return "cmyk(0%, 0%, 0%, 100%)"
+        c, m, y = (1 - channel / peak for channel in (r, g, b))
+        return f"cmyk({c:.0%}, {m:.0%}, {y:.0%}, {1 - peak:.0%})"
+
+    raise ValueError(f"Unknown output format: {output}")
 
 
 def rgb_to_hex(rgb):
